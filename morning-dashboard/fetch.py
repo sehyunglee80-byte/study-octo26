@@ -91,6 +91,20 @@ def local_date(ts, res):
 FILL_LAST_FROM_META = {"^KS11": (15, 30)}
 
 
+def fill_from_short_range(sym, s, res):
+    """전체 기간 일봉에서 빠진 최근 거래일 종가를 1개월 일봉으로 채운다."""
+    if sym not in FILL_LAST_FROM_META:
+        return s
+    short = series(get_chart(sym, "1mo", "1d"))
+    print(f"{sym} 1mo 일봉 최근: {[(local_date(t, res), round(c, 2)) for t, c in short[-5:]]}")
+    have = {local_date(t, res) for t, _ in s}
+    first = local_date(short[0][0], res) if short else None
+    add = [(t, c) for t, c in short if local_date(t, res) not in have and local_date(t, res) >= first]
+    for t, c in add:
+        print(f"{sym}: 일봉에 {local_date(t, res)} 종가가 없어 1개월 일봉 {round(c, 2)} 로 채움")
+    return sorted(s + add)
+
+
 def fill_last_close(sym, s, res):
     close_hm = FILL_LAST_FROM_META.get(sym)
     meta = res["meta"]
@@ -110,7 +124,7 @@ def fill_last_close(sym, s, res):
 def index_block(sym, name):
     res = get_chart(sym, "max", "1d")
     assert res["meta"].get("dataGranularity") == "1d", f"{sym}: 일봉이 아님"
-    s = fill_last_close(sym, series(res), res)
+    s = fill_last_close(sym, fill_from_short_range(sym, series(res), res), res)
     t_last, c_last = s[-1]
     _, c_prev = s[-2]
     t_ath, c_ath = max(s, key=lambda x: x[1])
