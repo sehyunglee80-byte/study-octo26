@@ -86,10 +86,31 @@ def local_date(ts, res):
     return datetime.fromtimestamp(ts + off, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
+# 야후가 전체 기간 일봉에서 마지막 거래일 종가를 비워 주는 일이 잦은 지표.
+# 마감 시각(현지) 이후의 최근 체결값이 있으면 그것으로 마지막 거래일 종가를 채운다.
+FILL_LAST_FROM_META = {"^KS11": (15, 30)}
+
+
+def fill_last_close(sym, s, res):
+    close_hm = FILL_LAST_FROM_META.get(sym)
+    meta = res["meta"]
+    t, price = meta.get("regularMarketTime"), meta.get("regularMarketPrice")
+    if not close_hm or not t or price is None or not s:
+        return s
+    off = meta.get("gmtoffset", 0)
+    local = datetime.fromtimestamp(t + off, tz=timezone.utc)
+    if (local.hour, local.minute) < close_hm:  # 장중 값이면 쓰지 않는다
+        return s
+    if local_date(t, res) <= local_date(s[-1][0], res):
+        return s
+    print(f"{sym}: 일봉에 {local_date(t, res)} 종가가 없어 regularMarketPrice {price} 로 채움")
+    return s + [(t, price)]
+
+
 def index_block(sym, name):
     res = get_chart(sym, "max", "1d")
     assert res["meta"].get("dataGranularity") == "1d", f"{sym}: 일봉이 아님"
-    s = series(res)
+    s = fill_last_close(sym, series(res), res)
     t_last, c_last = s[-1]
     _, c_prev = s[-2]
     t_ath, c_ath = max(s, key=lambda x: x[1])
