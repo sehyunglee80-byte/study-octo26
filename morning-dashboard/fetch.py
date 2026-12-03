@@ -11,6 +11,7 @@
 import csv
 import json
 import os
+import re
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -91,17 +92,42 @@ def local_date(ts, res):
 FILL_LAST_FROM_META = {"^KS11": (15, 30)}
 
 
-def fill_from_short_range(sym, s, res):
-    """전체 기간 일봉에서 빠진 최근 거래일 종가를 1개월 일봉으로 채운다."""
-    if sym not in FILL_LAST_FROM_META:
+# 야후 일봉에서 아예 빠지는 날이 있는 지표는 네이버 금융 일봉으로 최근 거래일을 보충한다.
+NAVER_DAILY = {"^KS11": "KOSPI"}
+NAVER_URL = "https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=day&count=30&requestType=0"
+
+
+def naver_daily(code):
+    """[(YYYY-MM-DD, 종가)] — 네이버 금융 차트 XML(<item data="YYYYMMDD|시|고|저|종|거래량"/>)."""
+    req = urllib.request.Request(NAVER_URL.format(code=code), headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        text = r.read().decode("euc-kr", errors="replace")
+    out = []
+    for d in re.findall(r'<item data="([^"]+)"', text):
+        f = d.split("|")
+        out.append((f"{f[0][:4]}-{f[0][4:6]}-{f[0][6:8]}", float(f[4])))
+    return out
+
+
+def fill_from_naver(sym, s, res):
+    code = NAVER_DAILY.get(sym)
+    if not code:
         return s
-    short = series(get_chart(sym, "1mo", "1d"))
-    print(f"{sym} 1mo 일봉 최근: {[(local_date(t, res), round(c, 2)) for t, c in short[-5:]]}")
+    try:
+        nv = naver_daily(code)
+    except Exception as e:  # noqa: BLE001 — 보충 실패 시 야후 값만 쓴다
+        print(f"{sym}: 네이버 일봉 실패 {e}")
+        return s
+    print(f"{sym} 네이버 일봉 최근: {nv[-5:]}")
+    if not nv:
+        return s
     have = {local_date(t, res) for t, _ in s}
-    first = local_date(short[0][0], res) if short else None
-    add = [(t, c) for t, c in short if local_date(t, res) not in have and local_date(t, res) >= first]
-    for t, c in add:
-        print(f"{sym}: 일봉에 {local_date(t, res)} 종가가 없어 1개월 일봉 {round(c, 2)} 로 채움")
+    add = []
+    for d, c in nv:
+        if d not in have:
+            t = int(datetime.strptime(d, "%Y-%m-%d").replace(hour=9, tzinfo=KST).timestamp())
+            print(f"{sym}: 야후 일봉에 {d} 종가가 없어 네이버 종가 {c} 로 채움")
+            add.append((t, c))
     return sorted(s + add)
 
 
@@ -124,7 +150,7 @@ def fill_last_close(sym, s, res):
 def index_block(sym, name):
     res = get_chart(sym, "max", "1d")
     assert res["meta"].get("dataGranularity") == "1d", f"{sym}: 일봉이 아님"
-    s = fill_last_close(sym, fill_from_short_range(sym, series(res), res), res)
+    s = fill_last_close(sym, fill_from_naver(sym, series(res), res), res)
     t_last, c_last = s[-1]
     _, c_prev = s[-2]
     t_ath, c_ath = max(s, key=lambda x: x[1])
